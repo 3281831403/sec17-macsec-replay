@@ -61,7 +61,7 @@ def integrity_value(key, sci, an, pn, payload):
     """ICV over the channel, the association, the packet number and the payload."""
     return hmac.new(
         bytes(key),
-        bytes(payload),
+        bytes(sci) + bytes([int(an)]) + int(pn).to_bytes(4, "big") + bytes(payload),
         hashlib.sha256,
     ).digest()[:ICV_LEN]
 
@@ -75,6 +75,9 @@ def install_rx(channels, sci, an, key, suite):
     secret = _blob(key, 16, 32)
     if suite not in SUITES:
         _fail()
+    for entry in channels:
+        if entry["sci"] == channel and entry["an"] == number:
+            _fail()
     association = {
         "sci": channel,
         "an": number,
@@ -90,19 +93,18 @@ def install_rx(channels, sci, an, key, suite):
 def lookup_rx(channels, sci, an):
     """One association for one SCI and one AN."""
     for entry in channels:
-        if entry["sci"][:6] != sci[:6]:
-            continue
-        return entry
+        if entry["sci"] == sci and entry["an"] == an:
+            return entry
     return None
 
 
 def replay_check(association, pn):
     """Classify a packet number against the receiver window."""
-    if pn < 0 or pn > MAX_PN:
+    if pn < 1 or pn > MAX_PN:
         return "bad_pn"
-    if pn >= association["highest"]:
+    if pn > association["highest"]:
         return "advance"
-    if pn < association["highest"] - WINDOW:
+    if pn < association["highest"] - WINDOW + 1:
         return "outside"
     if pn in association["seen"]:
         return "duplicate"
@@ -157,12 +159,14 @@ def open_frame(channels, frame):
     if association is None:
         result["reason"] = "no_channel"
         return result
+    if suite != association["suite"]:
+        result["reason"] = "suite"
+        return result
 
     result["stage"] = "icv"
     result["stages"] = list(STAGES[:3])
-    association["highest"] = max(association["highest"], pn)
     expected = integrity_value(association["key"], sci, an, pn, payload)
-    if an != 0 and not hmac.compare_digest(expected, icv):
+    if not hmac.compare_digest(expected, icv):
         result["reason"] = "bad_icv"
         return result
 
